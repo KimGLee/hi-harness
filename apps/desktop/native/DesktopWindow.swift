@@ -170,13 +170,11 @@ private final class DesktopTitlebarDragView: NSView {
     private func stopPresence() {
         presenceTimer?.invalidate(); presenceTimer = nil; presenceSend?.cancel()
     }
-    private var pendingCompanionItem: CompanionItem?
+    private let webContentRecovery = DesktopWebContentRecovery()
+    private var companionNavigation = CompanionNavigation()
     private var pendingPetSettings = false
     private var pendingPetImport: URL?
     private var petLinkBusy = false
-    private var companionPageReady = false
-    private var pendingCompanionTarget: UUID?
-    private var pendingBudgetPage = false
     private var assetTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var breadcrumbs: [[String: Any]] = []
     private var breadcrumbsDropped = 0
@@ -443,9 +441,7 @@ private final class DesktopTitlebarDragView: NSView {
         companion.onOpen = { [weak self] item in
             guard let self else { return }
             if item != nil { self.visibleConversationId = nil }
-            self.pendingBudgetPage = false
-            self.pendingCompanionItem = item
-            self.pendingCompanionTarget = UUID()
+            self.companionNavigation.enqueue(.attention(item))
             if self.window.isMiniaturized { self.window.deminiaturize(nil) }
             self.window.makeKeyAndOrderFront(nil)
             NSApplication.shared.activate(ignoringOtherApps: true)
@@ -453,9 +449,7 @@ private final class DesktopTitlebarDragView: NSView {
         }
         companion.onOpenBudget = { [weak self] in
             guard let self else { return }
-            self.pendingCompanionItem = nil
-            self.pendingCompanionTarget = UUID()
-            self.pendingBudgetPage = true
+            self.companionNavigation.enqueue(.budget)
             if self.window.isMiniaturized { self.window.deminiaturize(nil) }
             self.window.makeKeyAndOrderFront(nil)
             NSApplication.shared.activate(ignoringOtherApps: true)
@@ -496,7 +490,7 @@ private final class DesktopTitlebarDragView: NSView {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
-        guard companionPageReady else { return }
+        guard companionNavigation.ready else { return }
         pendingPetSettings = false
         webView?.callAsyncJavaScript("window.dispatchEvent(new Event('hh-open-pets'))", arguments: [:], in: nil, in: .page) { _ in }
     }
@@ -632,7 +626,7 @@ private final class DesktopTitlebarDragView: NSView {
         developerToolsWindow = nil
     }
     @objc private func showCompanion() {
-        guard companionPageReady else { return }
+        guard companionNavigation.ready else { return }
         companion.togglePanel()
     }
     private func cancelAssets() { for task in assetTasks.values { task.cancel() }; assetTasks.removeAll() }
@@ -657,9 +651,16 @@ private final class DesktopTitlebarDragView: NSView {
     func applicationWillTerminate(_ notification: Notification) { cancelSpeechCapture(); closeDeveloperTools(); pets.close(); companion.close(); collector.cancel(); sync.close() }
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard webView === self.webView else { return }
+        resetPage()
+    }
+    private func resetPage() {
+        companionNavigation.pageEnded()
         cancelSpeechCapture()
         clearChatPetFrames()
-        companionPageReady = false; visibleTaskId = nil; visibleConversationId = nil; sync.close(); cancelAssets()
+        visibleTaskId = nil
+        visibleConversationId = nil
+        sync.close()
+        cancelAssets()
     }
     /// WKWebView only opens a file picker for `<input type="file">` through this delegate.
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
@@ -672,8 +673,14 @@ private final class DesktopTitlebarDragView: NSView {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         if webView === developerToolsWebView { closeDeveloperTools(); return }
         guard webView === self.webView else { return }
-        clearChatPetFrames()
-        onMonitoring?(["kind": "native_incident", "code": "web_content_process_terminated", "message": "WKWebView content process terminated"]); companionPageReady = false; visibleTaskId = nil; visibleConversationId = nil; sync.close(); cancelAssets() }
+        resetPage()
+        onMonitoring?(["kind": "native_incident", "code": "web_content_process_terminated", "message": "WKWebView content process terminated"])
+        webContentRecovery.recover(webView, entry: location.entry(page: initialPage)) {
+            let show = onLaunchContentReady
+            onLaunchContentReady = nil
+            show?(window)
+        }
+    }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if onLaunchContentReady == nil {
             let reopened = !window.isVisible && !window.isMiniaturized
@@ -867,12 +874,14 @@ private final class DesktopTitlebarDragView: NSView {
             replyHandler(NSNull(), nil)
             return
         }
+        let page = companionNavigation.page
         Task {
             let action = monitoredAction(method, input)
             let actionIdentity = identity.revision
             if let action { rememberBreadcrumb(["phase": "command", "action": action, "state": "started"]) }
             do {
                 guard !fromDeveloperTools || source === developerToolsWebView else { throw BridgeError(code: "unavailable") }
+                if method == "companionReady", page != companionNavigation.page { throw BridgeError(code: "unavailable") }
                 let result = try await perform(method, input, exportWindow: fromDeveloperTools ? developerToolsWindow : window)
                 if let action, actionIdentity == identity.revision { rememberBreadcrumb(["phase": "command", "action": action, "state": "completed"]) }
                 replyHandler(result, nil)
@@ -1189,13 +1198,13 @@ private final class DesktopTitlebarDragView: NSView {
             if collectNotifications { collector.refresh() }
             return duration.map { $0 as Any } ?? NSNull()
         case "companionReady":
-            if !companionPageReady {
+            if !companionNavigation.ready {
                 pets.start { [weak self] in
-                    guard let self, self.companionPageReady else { return }
+                    guard let self, self.companionNavigation.ready else { return }
                     self.companion.show()
                 }
             }
-            companionPageReady = true
+            companionNavigation.ready = true
             if pendingPetSettings { openPetSettings() }
             publishUnread()
             openCompanionTarget()
@@ -1204,7 +1213,7 @@ private final class DesktopTitlebarDragView: NSView {
             guard let id = input["conversationId"] as? String, UUID(uuidString: id) != nil else {
                 throw BridgeError(code: "invalid_request")
             }
-            guard companionPageReady, let web = webView, location.allows(web.url) else {
+            guard companionNavigation.ready, let web = webView, location.allows(web.url) else {
                 throw BridgeError(code: "unavailable")
             }
             let target: [String: Any] = ["identity": identity.revision, "conversationId": id, "observedConversation": true]
@@ -1565,7 +1574,7 @@ private final class DesktopTitlebarDragView: NSView {
         }
     }
     private func publishUnread() {
-        guard companionPageReady, let web = webView, location.allows(web.url) else { return }
+        guard companionNavigation.ready, let web = webView, location.allows(web.url) else { return }
         let unread = companion.unread
         let state: [String: Any] = ["identity": identity.revision, "main": unread.main, "goalIds": unread.goalIds]
         web.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('hh-unread-changed', {detail: state}));", arguments: ["state": state], in: nil, in: .page, completionHandler: nil)
@@ -1583,28 +1592,32 @@ private final class DesktopTitlebarDragView: NSView {
         web.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('hh-pet-changed', {detail: {identity}}));", arguments: ["identity": identity.revision], in: nil, in: .page, completionHandler: nil)
     }
     private func openCompanionTarget() {
-        guard companionPageReady, let request = pendingCompanionTarget, let web = webView, location.allows(web.url) else { return }
-        if pendingBudgetPage {
-            web.callAsyncJavaScript("location.hash = 'background-budget'", arguments: [:], in: nil, in: .page) { [weak self] result in
-                if case .success = result, let self, self.pendingCompanionTarget == request {
-                    self.pendingBudgetPage = false; self.pendingCompanionTarget = nil
-                }
+        guard let web = webView, location.allows(web.url),
+              let (id, destination) = companionNavigation.beginDelivery() else { return }
+        let script: String
+        let arguments: [String: Any]
+        switch destination {
+        case .budget:
+            script = "location.hash = 'background-budget'"
+            arguments = [:]
+        case .attention(let item):
+            var target: [String: Any] = ["identity": identity.revision]
+            if let item {
+                target["conversationId"] = item.conversationId
+                target["conversationPurpose"] = item.conversationPurpose
+                target["goalId"] = item.goalId
+                target["kind"] = item.kind
+                target["messageId"] = item.messageId
+                target["runId"] = item.runId
+                target["approvalId"] = item.approvalId
             }
-            return
+            script = "window.dispatchEvent(new CustomEvent('hh-open-attention', {detail: target}));"
+            arguments = ["target": target]
         }
-        var target: [String: Any] = ["identity": identity.revision]
-        if let item = pendingCompanionItem {
-            target["conversationId"] = item.conversationId
-            target["conversationPurpose"] = item.conversationPurpose
-            target["goalId"] = item.goalId
-            target["kind"] = item.kind
-            target["messageId"] = item.messageId
-            target["runId"] = item.runId
-            target["approvalId"] = item.approvalId
-        }
-        web.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('hh-open-attention', {detail: target}));", arguments: ["target": target], in: nil, in: .page) { [weak self] result in
-            if case .success = result, let self, self.pendingCompanionTarget == request {
-                self.pendingCompanionItem = nil; self.pendingCompanionTarget = nil
+        web.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page) { [weak self] result in
+            switch result {
+            case .success: self?.companionNavigation.finishDelivery(id, delivered: true)
+            case .failure: self?.companionNavigation.finishDelivery(id, delivered: false)
             }
         }
     }
@@ -1620,10 +1633,7 @@ private final class DesktopTitlebarDragView: NSView {
             visibleConversationId = nil
             visibleTaskId = nil
             queuePresence()
-            companionPageReady = false
-            pendingCompanionItem = nil
-            pendingCompanionTarget = nil
-            pendingBudgetPage = false
+            companionNavigation = CompanionNavigation()
             companion.hideForIdentityChange()
             companion.resetIdentity()
             cancelSpeechCapture()

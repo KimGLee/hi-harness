@@ -131,6 +131,43 @@ extension CompanionItem {
     }
 }
 
+// A request belongs to the native companion. Its in-flight delivery belongs to one page.
+struct CompanionNavigation {
+    enum Target {
+        case attention(CompanionItem?)
+        case budget
+    }
+
+    private(set) var page = UUID()
+    var ready = false
+    private var pending: Target?
+    private var inFlight: UUID?
+
+    mutating func pageEnded() {
+        page = UUID()
+        ready = false
+        inFlight = nil
+    }
+
+    mutating func enqueue(_ target: Target) {
+        pending = target
+        inFlight = nil
+    }
+
+    mutating func beginDelivery() -> (UUID, Target)? {
+        guard ready, let pending, inFlight == nil else { return nil }
+        let id = UUID()
+        inFlight = id
+        return (id, pending)
+    }
+
+    mutating func finishDelivery(_ id: UUID, delivered: Bool) {
+        guard inFlight == id else { return }
+        inFlight = nil
+        if delivered { pending = nil }
+    }
+}
+
 struct CompanionWork: Decodable, Identifiable {
     let id: String
     let title: String

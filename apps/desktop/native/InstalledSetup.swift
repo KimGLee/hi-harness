@@ -30,6 +30,7 @@ private struct InstalledSetupSave: Decodable {
     private let config: CollectorConfig
     private let location: DesktopLocation
     private var web: WKWebView!
+    private let webContentRecovery = DesktopWebContentRecovery()
     private var inspection: Task<[String: Any], Error>?
     var transferredWindow = false
     private var busy = false
@@ -88,6 +89,14 @@ private struct InstalledSetupSave: Decodable {
     func hide() { if !transferredWindow { window.orderOut(nil) } }
     func notifyLanguageRestartFailed() {
         web.evaluateJavaScript("window.dispatchEvent(new Event('hh-language-restart-failed'))", completionHandler: nil)
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === web, !transferredWindow else { return }
+        webContentRecovery.recover(webView, entry: location.entry(page: settingsOnly ? "setup-settings" : "setup")) {
+            let show = onLaunchContentReady
+            onLaunchContentReady = nil
+            show?(window)
+        }
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         decisionHandler(location.allows(navigationAction.request.url) ? .allow : .cancel)
