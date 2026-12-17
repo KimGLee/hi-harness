@@ -189,6 +189,46 @@ for (const [kind, name] of [['dsh', 'deepseek-harness-acp']]) {
     return { client, prompts };
   }
 
+  test('restarting Main keeps old attachment links as history, even after deletion', async (t) => {
+    const { client, prompts } = await replyScenario(t, { main: { toolNames: [] } });
+    const { conversationId } = await client.main(kind);
+    const directory = join(await client.workspace(), '.hh-attachments', 'restart');
+    await mkdir(directory, { recursive: true });
+    const image = async (name) => {
+      const path = join(directory, name);
+      await writeFile(path, Buffer.from('89504e470d0a1a0a', 'hex'));
+      return attachmentMarkdown({ path, name, kind: 'image' });
+    };
+    const send = async (id, text) => {
+      const sent = await client.send(conversationId, text, id);
+      const turn = await t.waitFor(
+        async () => {
+          const snapshot = await client.get(conversationId);
+          assert.equal(snapshot.turnMessageId, sent.turnMessageId);
+          assert.ok(['succeeded', 'failed'].includes(snapshot.status));
+          return snapshot;
+        },
+        { timeout: 12000 },
+      );
+      assert.equal(turn.status, 'succeeded', turn.failureReason);
+      return (await prompts()).at(-1);
+    };
+    const old = await image('old.png');
+    await send('first-image', `Read this\n\n${old}`);
+    await client.restart();
+    const plain = await send('plain', 'HH_TEST_INTERNAL_RESULT');
+    assert.ok(plain.some((block) => block.text?.includes(old)));
+    assert.ok(plain.every((block) => block.type === 'text'));
+
+    await rm(join(directory, 'old.png'));
+    await client.restart();
+    const current = await send('new-image', `Read this one\n\n${await image('current.png')}`);
+    assert.deepEqual(
+      current.filter((block) => block.type === 'resource_link').map((block) => block.name),
+      ['current.png'],
+    );
+  });
+
   test('DSH Main without request_output delivers exactly one direct reply', async (t) => {
     const { client, prompts } = await replyScenario(t, { main: { toolNames: [] } });
     const { conversationId } = await client.main(kind);

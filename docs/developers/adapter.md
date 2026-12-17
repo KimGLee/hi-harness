@@ -49,6 +49,8 @@ In a main or side chat using DeepSeek Harness, open **+ → More chats** under D
 
 DSH can receive a file as an ACP resource link. For a PNG added or dropped into the composer, HH sends inline image data when the route advertises image input. Otherwise DSH can use its native image reader on the validated attachment in the workspace.
 
+After a restart, attachment links in restored history and host reminders stay in the prompt as text. For example, if you send a new PNG after deleting an older upload, only the new PNG is read. Files queued with user messages for the current turn still travel with that turn.
+
 ## Interpret the result
 
 A lost connection can leave the caller uncertain whether a tool produced a side effect. Preserve the session and run identity. Use the driver’s reconciliation capability if available. Repeating an instruction that may already have succeeded could perform it twice.

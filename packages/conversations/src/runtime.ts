@@ -1201,7 +1201,7 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
           ],
         },
       };
-      await options.storage
+      const held = await options.storage
         .transaction(context, async (tx) => {
           const counter = await tx.get<number>(
             'conversation-record-sequence',
@@ -1214,6 +1214,14 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
             expectedRevision: counter?.revision ?? null,
             value: seq,
           });
+          const held = request.heldMessageSeqs?.length
+            ? await tx.getMany<MessageView>(
+                'conversation-messages',
+                request.heldMessageSeqs.map((seq) =>
+                  conversationMessageKey(record.run.conversationId, seq),
+                ),
+              )
+            : [];
           if (entry?.transcript) {
             if (entry.transcript.delegationRef !== context.delegationRef)
               throw new ApplicationError('forbidden', 'Session delegation changed');
@@ -1226,19 +1234,12 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
             });
             if (trigger)
               await indexTranscriptMessage(tx, trigger.value, { binding: entry.transcript });
-            if (request.heldMessageSeqs?.length) {
-              const held = await tx.getMany<MessageView>(
-                'conversation-messages',
-                request.heldMessageSeqs.map((seq) =>
-                  conversationMessageKey(record.run.conversationId, seq),
-                ),
-              );
-              for (const row of held)
-                await indexTranscriptMessage(tx, row.value, { binding: entry.transcript });
-            }
+            for (const row of held)
+              await indexTranscriptMessage(tx, row.value, { binding: entry.transcript });
           }
           await tx.put(records, { id, expectedRevision: null, value: ledger });
           await putRunDetail(tx, record);
+          return held;
         })
         .catch(async (error: unknown) => {
           const current = live.get(sessionKey);
@@ -1298,6 +1299,17 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         continued && continuation !== undefined ? continuation : pack.instruction;
       const historyText = (runTrigger.kind === 'human' ? request.triggerText : undefined) ?? '';
       const historyStart = historyText ? turnInstruction.lastIndexOf(historyText) : -1;
+      // Held messages precede the trigger. Match backwards so an identical historical
+      // message or a repeated attachment in the trigger cannot claim their place.
+      const heldUserRanges = [];
+      let before = historyStart < 0 ? turnInstruction.length : historyStart;
+      for (const { value } of held.reverse()) {
+        if (!value.text || value.text.length > before) continue;
+        const start = turnInstruction.lastIndexOf(value.text, before - value.text.length);
+        if (start < 0) continue;
+        heldUserRanges.push({ start, length: value.text.length });
+        before = start;
+      }
       const instruction = [
         turnInstruction,
         ...(request.background?.originalInstruction
@@ -1314,6 +1326,7 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         context: {
           ...pack,
           instruction,
+          heldUserRanges: heldUserRanges.reverse(),
           historyUserRange: {
             start: Math.max(0, historyStart),
             length: historyStart >= 0 ? historyText.length : 0,

@@ -411,10 +411,12 @@ export async function createHarnessRuntime(
         return { ...receipt };
       }
       const info = await sdk.describe();
+      const range = input.context.historyUserRange;
       const preparedInput = await preparePromptInput(
         input.context.instruction,
         input.context.agentDefinition?.workspace,
         info,
+        range && [...(input.context.heldUserRanges ?? []), range],
       );
       if (preparedInput.kind === 'rejected') {
         const receipt: RuntimeRunHandle = {
@@ -480,7 +482,6 @@ export async function createHarnessRuntime(
                 ? 'proactive'
                 : 'other';
         const goal = input.context.goalContextSnapshot;
-        const range = input.context.historyUserRange;
         const historyText =
           range && input.context.instruction.slice(range.start, range.start + range.length);
         handle = sdk.startRun(input.runtimeSessionId, input.context.instruction, {

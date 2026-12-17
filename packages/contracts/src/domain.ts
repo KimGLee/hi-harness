@@ -124,6 +124,8 @@ export interface ContextPack {
   runTrigger?: RunTrigger;
   /** UTF-16 span of the user's own text in the final instruction, for native history. */
   historyUserRange?: { start: number; length: number };
+  /** Earlier user inputs held for this dispatch, in instruction order, outside native history text. */
+  heldUserRanges?: readonly { start: number; length: number }[];
   /** Trusted latest native-dispatch time (exclusive), not a running-job deadline. */
   latestStartAt?: number;
   /** Host-owned link to the user Run whose missing reply this platform turn repairs. */

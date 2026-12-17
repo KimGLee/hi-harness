@@ -86,6 +86,7 @@ export async function compileConversationContext(
     continuationOnly?: true;
     truncatedHistory?: true;
     messages: readonly MessageView[];
+    heldMessageSeqs?: readonly number[];
     /** This Run's current native context already received the short steering notice. */
     steeringNoticeSent?: boolean;
     agentDefinition?: AgentDefinition;
@@ -147,14 +148,21 @@ export async function compileConversationContext(
             ['event:', 'goal:', 'session:'].some((prefix) => m.sourceRef?.startsWith(prefix))) &&
           m.seq > (input.binding?.acceptedThroughSeq ?? 0),
       );
-      const pendingHuman = input.binding
-        ? earlier.filter(
-            (m) =>
-              !m.steering &&
-              messageSource(m) === 'human' &&
-              m.seq > input.binding!.acceptedThroughSeq,
-          )
-        : [];
+      // Before the first binding, held inputs are still current. History may truncate or
+      // escape them, so keep them in the same user section used for later turns.
+      const held =
+        !input.binding && input.heldMessageSeqs?.length
+          ? new Set(input.heldMessageSeqs)
+          : undefined;
+      const pendingHuman =
+        input.binding || held
+          ? earlier.filter(
+              (m) =>
+                !m.steering &&
+                messageSource(m) === 'human' &&
+                (input.binding ? m.seq > input.binding.acceptedThroughSeq : held?.has(m.seq)),
+            )
+          : [];
       const pendingIds = new Set([...queued, ...pendingHuman].map((m) => m.messageId));
       const historyMessages = earlier.filter((m) => !pendingIds.has(m.messageId));
       return { queued, pendingHuman, historyMessages };

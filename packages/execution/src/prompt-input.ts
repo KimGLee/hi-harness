@@ -60,18 +60,33 @@ export async function preparePromptInput(
   instruction: string,
   attachmentWorkspace: string | undefined,
   { capabilities }: HarnessInfo,
+  userRanges: readonly { start: number; length: number }[] = [
+    { start: 0, length: instruction.length },
+  ],
 ): Promise<PreparedPromptInput> {
   if (!capabilities.resourceLinks && !capabilities.imageInput) return { kind: 'plain' };
-  const extracted = extractAttachmentLinks(instruction);
-  if (!extracted.attachments.length) return { kind: 'plain' };
+  // Keep restored turns and host reminders verbatim. Their links are context, not new uploads.
+  const attachments = [];
+  let text = '';
+  let cursor = 0;
+  for (const { start, length } of userRanges) {
+    if (!length) continue;
+    const extracted = extractAttachmentLinks(instruction.slice(start, start + length));
+    if (!extracted.attachments.length) continue;
+    text += instruction.slice(cursor, start) + extracted.text;
+    attachments.push(...extracted.attachments);
+    cursor = start + length;
+  }
+  if (!attachments.length) return { kind: 'plain' };
+  text += instruction.slice(cursor);
   const blocks: PromptInputBlock[] = [];
   // Drivers with imageResourceLinks (e.g. via a native image-reading tool) can open a file link without inline pixels.
   const linkImages =
     Boolean(capabilities.imageResourceLinks) &&
     Boolean(capabilities.resourceLinks) &&
     !capabilities.imageInput;
-  if (extracted.text) blocks.push({ type: 'text', text: extracted.text });
-  for (const attachment of extracted.attachments) {
+  if (text) blocks.push({ type: 'text', text });
+  for (const attachment of attachments) {
     const isImage = attachment.kind === 'image';
     const mimeType = guessMimeType(attachment.name);
     const location = await resolveAttachmentLocation(

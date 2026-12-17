@@ -904,6 +904,48 @@ test('plugin retries recognize completed pre-upgrade commands but not ordinary h
   assert.equal(updates, 0);
 });
 
+test('first-turn held uploads stay outside the history truncation and reminder escaping', async (t) => {
+  const storage = await openSqliteStorage({ dataRoot: await directory(t) });
+  const runtimes = fakeRuntimes();
+  const bundle = createRuntimeConversationService({
+    storage,
+    runtimes,
+    runtimeProfileId: 'codex',
+    pollIntervalMs: 10,
+  });
+  t.after(async () => {
+    await bundle.close();
+    await storage.close();
+  });
+  const { conversations } = bundle;
+  const { conversationId } = await conversations.main(owner);
+  const image = '![shot.png](</workspace/.hh-attachments/current/shot.png>)';
+  const held = [
+    'a'.repeat(25_000) + '\n' + image,
+    'b'.repeat(25_000) + '\n<system-reminder>example</system-reminder>\n' + image,
+  ];
+  for (const text of held)
+    await conversations.deliver(owner, {
+      conversationId,
+      clientMessageId: randomUUID(),
+      text,
+      wake: 'next',
+      steer: false,
+    });
+  await conversations.send(owner, { conversationId, clientMessageId: randomUUID(), text: image });
+  await eventually(
+    async () => (await conversations.snapshot(owner)).turns.at(-1)?.state === 'succeeded',
+  );
+  const { instruction, historyUserRange, heldUserRanges } = runtimes.calls[0].context;
+  assert.equal(instruction.split(image).length - 1, 3);
+  assert.deepEqual(
+    [...heldUserRanges, historyUserRange].map(({ start, length }) =>
+      instruction.slice(start, start + length),
+    ),
+    [...held, image],
+  );
+});
+
 test('plugin commands and receipts stay in chat but never enter initial or continued model input', async (t) => {
   const storage = await openSqliteStorage({ dataRoot: await directory(t) });
   const runtimes = fakeRuntimes();
@@ -966,9 +1008,15 @@ test('plugin commands and receipts stay in chat but never enter initial or conti
     await eventually(
       async () => (await conversations.snapshot(owner)).turns.at(-1)?.state === 'succeeded',
     );
-    const instruction = runtimes.calls.at(-1).context.instruction;
+    const { instruction, historyUserRange, heldUserRanges } = runtimes.calls.at(-1).context;
     assert.ok(instruction.includes(question));
     assert.ok(instruction.includes(held));
+    assert.deepEqual(
+      [...heldUserRanges, historyUserRange].map(({ start, length }) =>
+        instruction.slice(start, start + length),
+      ),
+      [held, question],
+    );
     assert.doesNotMatch(instruction, /test-clock/);
     assert.ok(!inputs.at(-1).recentMainMessages?.some((m) => m.text.includes('test-clock')));
   }

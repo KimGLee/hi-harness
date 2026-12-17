@@ -134,6 +134,8 @@ export interface ConversationContextPort {
       continuationOnly?: true;
       truncatedHistory?: true;
       messages: readonly MessageView[];
+      /** Visible user messages held for this dispatch, including before the first binding. */
+      heldMessageSeqs?: readonly number[];
       /** Earlier Main chat messages eligible for optional memory recall. */
       recentMainMessages?: readonly MessageView[];
       trigger: MessageView;
