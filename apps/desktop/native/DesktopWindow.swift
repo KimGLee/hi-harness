@@ -172,6 +172,7 @@ private final class DesktopTitlebarDragView: NSView {
     }
     private let webContentRecovery = DesktopWebContentRecovery()
     private var companionNavigation = CompanionNavigation()
+    private var companionStarted = false
     private var pendingPetSettings = false
     private var pendingPetImport: URL?
     private var petLinkBusy = false
@@ -675,11 +676,21 @@ private final class DesktopTitlebarDragView: NSView {
         guard webView === self.webView else { return }
         resetPage()
         onMonitoring?(["kind": "native_incident", "code": "web_content_process_terminated", "message": "WKWebView content process terminated"])
-        webContentRecovery.recover(webView, entry: location.entry(page: initialPage)) {
-            let show = onLaunchContentReady
-            onLaunchContentReady = nil
-            show?(window)
+        webContentRecovery.recover(webView, location: location, entry: location.entry(page: initialPage)) { [weak self] in
+            guard let self else { return }
+            let show = self.onLaunchContentReady
+            self.onLaunchContentReady = nil
+            show?(self.window)
         }
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webContentRecovery.finished(navigation, failed: false)
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        webContentRecovery.finished(navigation, failed: true)
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        webContentRecovery.finished(navigation, failed: true)
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if onLaunchContentReady == nil {
@@ -1197,10 +1208,17 @@ private final class DesktopTitlebarDragView: NSView {
             }
             if collectNotifications { collector.refresh() }
             return duration.map { $0 as Any } ?? NSNull()
+        case "companionNavigationHandled":
+            guard let value = input["deliveryId"] as? String, let id = UUID(uuidString: value) else {
+                throw BridgeError(code: "invalid_request")
+            }
+            companionNavigation.acknowledge(id)
+            return NSNull()
         case "companionReady":
-            if !companionNavigation.ready {
+            if !companionStarted && !companionNavigation.ready {
                 pets.start { [weak self] in
                     guard let self, self.companionNavigation.ready else { return }
+                    self.companionStarted = true
                     self.companion.show()
                 }
             }
@@ -1601,7 +1619,7 @@ private final class DesktopTitlebarDragView: NSView {
             script = "location.hash = 'background-budget'"
             arguments = [:]
         case .attention(let item):
-            var target: [String: Any] = ["identity": identity.revision]
+            var target: [String: Any] = ["identity": identity.revision, "deliveryId": id.uuidString]
             if let item {
                 target["conversationId"] = item.conversationId
                 target["conversationPurpose"] = item.conversationPurpose
@@ -1616,8 +1634,8 @@ private final class DesktopTitlebarDragView: NSView {
         }
         web.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page) { [weak self] result in
             switch result {
-            case .success: self?.companionNavigation.finishDelivery(id, delivered: true)
-            case .failure: self?.companionNavigation.finishDelivery(id, delivered: false)
+            case .success: self?.companionNavigation.dispatched(id, succeeded: true)
+            case .failure: self?.companionNavigation.dispatched(id, succeeded: false)
             }
         }
     }
@@ -1634,6 +1652,7 @@ private final class DesktopTitlebarDragView: NSView {
             visibleTaskId = nil
             queuePresence()
             companionNavigation = CompanionNavigation()
+            companionStarted = false
             companion.hideForIdentityChange()
             companion.resetIdentity()
             cancelSpeechCapture()

@@ -92,11 +92,22 @@ private struct InstalledSetupSave: Decodable {
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard webView === web, !transferredWindow else { return }
-        webContentRecovery.recover(webView, entry: location.entry(page: settingsOnly ? "setup-settings" : "setup")) {
-            let show = onLaunchContentReady
-            onLaunchContentReady = nil
-            show?(window)
+        let entry = location.entry(page: settingsOnly ? "setup-settings" : "setup")
+        webContentRecovery.recover(webView, location: location, entry: entry) { [weak self] in
+            guard let self, !self.transferredWindow else { return }
+            let show = self.onLaunchContentReady
+            self.onLaunchContentReady = nil
+            show?(self.window)
         }
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webContentRecovery.finished(navigation, failed: false)
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if !transferredWindow { webContentRecovery.finished(navigation, failed: true) }
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if !transferredWindow { webContentRecovery.finished(navigation, failed: true) }
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         decisionHandler(location.allows(navigationAction.request.url) ? .allow : .cancel)

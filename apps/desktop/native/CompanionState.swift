@@ -161,10 +161,17 @@ struct CompanionNavigation {
         return (id, pending)
     }
 
-    mutating func finishDelivery(_ id: UUID, delivered: Bool) {
+    mutating func dispatched(_ id: UUID, succeeded: Bool) {
+        guard inFlight == id else { return }
+        // Dispatch is synchronous, but resolving a side chat or goal is not.
+        if !succeeded { inFlight = nil }
+        else if case .budget = pending { acknowledge(id) }
+    }
+
+    mutating func acknowledge(_ id: UUID) {
         guard inFlight == id else { return }
         inFlight = nil
-        if delivered { pending = nil }
+        pending = nil
     }
 }
 

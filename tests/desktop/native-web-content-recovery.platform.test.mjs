@@ -19,6 +19,7 @@ test(
       [
         'swiftc',
         'apps/desktop/native/DesktopWebContentRecovery.swift',
+        'apps/desktop/native/DesktopLocation.swift',
         'apps/desktop/native/CompanionState.swift',
         'apps/desktop/native/DesktopLanguage.swift',
         'apps/desktop/native/DesktopStorage.swift',
